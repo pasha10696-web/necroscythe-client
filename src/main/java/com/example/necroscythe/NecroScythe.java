@@ -21,21 +21,21 @@ import java.util.*;
 
 public class NecroScythe implements ClientModInitializer {
 
-    private static class TotemEffect {
+    private static class SlashEffect {
         final DisplayEntity.ItemDisplayEntity entity;
-        final double startX, startY, startZ;
+        final double targetX, targetY, targetZ;
         int tick = 0;
-        final int maxTicks = 25; // Тотем красиво крутится и взлетает 1.25 секунды
+        final int maxTicks = 8; // Оптимальная скорость резкого рубящего удара (0.4 сек)
 
-        TotemEffect(DisplayEntity.ItemDisplayEntity entity, double x, double y, double z) {
+        SlashEffect(DisplayEntity.ItemDisplayEntity entity, double x, double y, double z) {
             this.entity = entity;
-            this.startX = x;
-            this.startY = y;
-            this.startZ = z;
+            this.targetX = x;
+            this.targetY = y;
+            this.targetZ = z;
         }
     }
 
-    private static final List<TotemEffect> ACTIVE_TOTEMS = new ArrayList<>();
+    private static final List<SlashEffect> ACTIVE_SLASHES = new ArrayList<>();
     private static final Set<UUID> DEAD_PLAYERS = new HashSet<>();
 
     @Override
@@ -43,7 +43,7 @@ public class NecroScythe implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ClientWorld world = client.world;
             if (world == null || client.player == null) {
-                ACTIVE_TOTEMS.clear();
+                ACTIVE_SLASHES.clear();
                 DEAD_PLAYERS.clear();
                 return;
             }
@@ -55,84 +55,82 @@ public class NecroScythe implements ClientModInitializer {
                 if (!player.isAlive() || player.getHealth() <= 0) {
                     if (!DEAD_PLAYERS.contains(player.getUuid()) && player.distanceTo(client.player) <= 15.0) {
                         DEAD_PLAYERS.add(player.getUuid());
-                        spawnTotem(client, world, player.getX(), player.getY(), player.getZ());
+                        spawnScythe(client, world, player.getX(), player.getY(), player.getZ());
                     }
                 } else {
                     DEAD_PLAYERS.remove(player.getUuid());
                 }
             }
 
-            // 2. Анимируем взлёт и вращение тотема на месте убитого игрока
-            Iterator<TotemEffect> it = ACTIVE_TOTEMS.iterator();
+            // 2. Анимируем рубящий удар косой по дуге
+            Iterator<SlashEffect> it = ACTIVE_SLASHES.iterator();
             while (it.hasNext()) {
-                TotemEffect totem = it.next();
-                totem.tick++;
+                SlashEffect slash = it.next();
+                slash.tick++;
 
-                if (totem.tick > totem.maxTicks) {
-                    // Финальный салют из частиц тотема при исчезновении
+                if (slash.tick > slash.maxTicks) {
+                    // Взрыв душ и звук удара ультимейта при завершении
                     for (int i = 0; i < 30; i++) {
-                        world.addParticleClient(ParticleTypes.TOTEM_OF_UNDYING,
-                                totem.startX,
-                                totem.startY + 2.2,
-                                totem.startZ,
-                                (world.random.nextDouble() - 0.5) * 0.6,
-                                world.random.nextDouble() * 0.4,
-                                (world.random.nextDouble() - 0.5) * 0.6);
+                        world.addParticleClient(ParticleTypes.SOUL_FIRE_FLAME,
+                                slash.targetX + (world.random.nextDouble() - 0.5),
+                                slash.targetY + 0.8,
+                                slash.targetZ + (world.random.nextDouble() - 0.5),
+                                0, 0.06, 0);
                     }
-                    totem.entity.remove(Entity.RemovalReason.DISCARDED);
+                    world.playSound(client.player, slash.targetX, slash.targetY, slash.targetZ,
+                            SoundEvents.ENTITY_GENERIC_EXPLODE.value(), SoundCategory.PLAYERS, 0.8f, 0.6f);
+                    slash.entity.remove(Entity.RemovalReason.DISCARDED);
                     it.remove();
                 } else {
-                    float progress = (float) totem.tick / totem.maxTicks;
-                    
-                    // Тотем плавно поднимается вверх над местом смерти
-                    double currentY = totem.startY + 0.5 + progress * 2.0;
-                    totem.entity.setPosition(totem.startX, currentY, totem.startZ);
+                    float progress = (float) slash.tick / slash.maxTicks;
+                    float eased = progress * progress;
 
-                    // Быстро вращается вокруг своей оси и постепенно уменьшается к концу
-                    float spinAngle = totem.tick * 25f;
-                    float scale = 2.5f * (1.0f - progress * 0.4f);
+                    double angle = Math.toRadians(15 + eased * 105);
+                    double radius = 2.2;
+                    double currentX = slash.targetX + Math.cos(angle) * radius + 0.8;
+                    double currentY = slash.targetY + Math.sin(angle) * radius + 0.8;
 
+                    slash.entity.setPosition(currentX, currentY, slash.targetZ);
+
+                    // Разворот косы лезвием вниз по ходу удара
+                    float weaponRotation = 45f + eased * 135f;
                     AffineTransformation transformation = new AffineTransformation(
                             new Vector3f(0, 0, 0),
-                            new Quaternionf().rotateY((float) Math.toRadians(spinAngle)),
-                            new Vector3f(scale, scale, scale),
+                            new Quaternionf().rotateZ((float) Math.toRadians(weaponRotation)),
+                            new Vector3f(3.8f, 3.8f, 3.8f),
                             new Quaternionf()
                     );
-                    totem.entity.setTransformation(transformation);
+                    slash.entity.setTransformation(transformation);
 
-                    // Фирменные золотые и зелёные искры тотема вокруг
-                    for (int i = 0; i < 4; i++) {
-                        world.addParticleClient(ParticleTypes.TOTEM_OF_UNDYING,
-                                totem.startX + (world.random.nextDouble() - 0.5) * 0.8,
-                                currentY + (world.random.nextDouble() - 0.5) * 0.8,
-                                totem.startZ + (world.random.nextDouble() - 0.5) * 0.8,
-                                (world.random.nextDouble() - 0.5) * 0.2,
-                                0.1,
-                                (world.random.nextDouble() - 0.5) * 0.2);
+                    // Густой зелёный шлейф за лезвием косы
+                    for (int i = 0; i < 7; i++) {
+                        world.addParticleClient(ParticleTypes.HAPPY_VILLAGER,
+                                currentX + (world.random.nextDouble() - 0.5) * 0.9,
+                                currentY + (world.random.nextDouble() - 0.5) * 0.9,
+                                slash.targetZ + (world.random.nextDouble() - 0.5) * 0.5,
+                                0.05, 0.02, 0);
                     }
                 }
             }
         });
     }
 
-    private void spawnTotem(MinecraftClient client, ClientWorld world, double x, double y, double z) {
-        DisplayEntity.ItemDisplayEntity totem = new DisplayEntity.ItemDisplayEntity(EntityType.ITEM_DISPLAY, world);
-        totem.setPosition(x, y + 0.5, z);
-        totem.setItemStack(new ItemStack(Items.TOTEM_OF_UNDYING));
+    private void spawnScythe(MinecraftClient client, ClientWorld world, double x, double y, double z) {
+        DisplayEntity.ItemDisplayEntity scythe = new DisplayEntity.ItemDisplayEntity(EntityType.ITEM_DISPLAY, world);
+        scythe.setPosition(x + 2.8, y + 2.5, z);
+        scythe.setItemStack(new ItemStack(Items.NETHERITE_HOE));
 
         AffineTransformation startTransform = new AffineTransformation(
                 new Vector3f(0, 0, 0),
-                new Quaternionf(),
-                new Vector3f(2.5f, 2.5f, 2.5f),
+                new Quaternionf().rotateZ((float) Math.toRadians(45)),
+                new Vector3f(3.8f, 3.8f, 3.8f),
                 new Quaternionf()
         );
-        totem.setTransformation(startTransform);
+        scythe.setTransformation(startTransform);
 
-        world.addEntity(totem);
-        // Оригинальный громкий звук срабатывания тотема!
-        world.playSound(client.player, x, y, z, SoundEvents.ITEM_TOTEM_USE, SoundCategory.PLAYERS, 0.9f, 1.0f);
+        world.addEntity(scythe);
+        world.playSound(client.player, x, y, z, SoundEvents.ENTITY_WITHER_SPAWN, SoundCategory.PLAYERS, 1.0f, 0.5f);
 
-        ACTIVE_TOTEMS.add(new TotemEffect(totem, x, y, z));
+        ACTIVE_SLASHES.add(new SlashEffect(scythe, x, y, z));
     }
 }
-
